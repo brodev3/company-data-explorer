@@ -29,8 +29,12 @@ pnpm-debug.log*
 .DS_Store
 Thumbs.db
 
-# Local source data; publication requires an explicit decision
-/data/
+# Raw assignment data is committed for reproducible imports; archives and extra data stay local
+/data/*
+!/data/raw/
+/data/raw/*
+!/data/raw/page_*.json
+!/data/raw/review.csv
 /data_pack.zip
 
 # Internal planning stays outside the submitted repository
