@@ -1,0 +1,53 @@
+{
+  "name": "company-data-explorer",
+  "version": "1.0.0",
+  "description": "PostgreSQL data importer and Next.js company catalogue",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "biome lint .",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "typecheck": "tsc --noEmit",
+    "db:check": "tsx scripts/check-db.ts",
+    "db:check-conflict": "tsx scripts/check-conflict.ts",
+    "db:migrate:review": "tsx scripts/apply-review-migration.ts",
+    "import:pages": "tsx scripts/import-pages.ts",
+    "import:review": "tsx scripts/import-review.ts",
+    "inspect:pages": "tsx scripts/inspect-pages.ts",
+    "inspect:review": "tsx scripts/inspect-review.ts",
+    "test": "vitest run --exclude tests/integration/**",
+    "test:integration": "vitest run tests/integration",
+    "test:all": "npm run test && npm run test:integration"
+  },
+  "license": "ISC",
+  "type": "module",
+  "engines": {
+    "node": ">=20.12.0",
+    "npm": ">=10.0.0"
+  },
+  "dependencies": {
+    "csv-parse": "^7.0.1",
+    "next": "^16.2.12",
+    "pg": "^8.22.0",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.5.6",
+    "@types/node": "^26.1.2",
+    "@types/pg": "^8.20.3",
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.4",
+    "tsx": "^4.23.1",
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.10"
+  },
+  "overrides": {
+    "postcss": "8.5.25",
+    "sharp": "0.35.3"
+  }
+}
