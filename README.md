@@ -1,173 +1,70 @@
 # Company Data Explorer
 
-Тестовое задание Polza Agency: импорт недокументированной выгрузки компаний в PostgreSQL, аналитические SQL-запросы, серверный каталог на Next.js и безопасный разбор проблемного `review.csv`.
+Серверный каталог компаний с поиском по названию, фильтром по городу и пагинацией. Данные поступают в PostgreSQL через проверяемый импорт JSON/CSV: записи валидируются, дубли не создаются, а проблемные CSV-строки сохраняются отдельно для разбора.
 
-## Что реализовано
+Проект реализован в рамках тестового задания Polza Agency.
 
-- PostgreSQL 17 в Docker Compose;
-- строгая валидация 20 JSON-страниц и дедупликация по `source_id`;
-- транзакционный идемпотентный импорт с обнаружением конфликтов;
-- B-tree индексы под стабильную сортировку каталога `(name, source_id)` и фильтр города `(city, name, source_id)`, а также GIN trigram индекс по `name`;
-- три требуемых запроса в [`queries.sql`](queries.sql);
-- `/companies` на Next.js App Router как Server Component;
-- поиск, фильтр города и серверная пагинация через URL-параметры;
-- сегментный error boundary и безопасный вывод внешних ссылок;
-- staging/quarantine pipeline для `review.csv`;
-- unit- и PostgreSQL integration-тесты, включая настоящий rollback;
-- подробный отчёт [`ANOMALIES.md`](ANOMALIES.md).
+![Каталог компаний: первая страница таблицы с поиском по названию и фильтром города](docs/screenshots/companies-all.png)
 
-## Требования
+## Возможности
 
-- Node.js `>=20.12`;
-- npm;
-- Docker Desktop с запущенным Linux daemon.
+- Каталог `/companies`: поиск без учёта регистра, фильтр города и серверная пагинация по 50 компаний; параметры сохраняются в URL.
+- Проверка структуры JSON-страниц и значений полей; дедупликация по идентификатору источника.
+- Повторяемый импорт: повторная загрузка одинаковых записей не создаёт новые компании.
+- Обнаружение конфликтов: JSON-импорт откатывается целиком; конфликтующие CSV-строки изолируются без перезаписи существующих компаний.
+- Staging/quarantine для CSV: исходные строки, ошибки и причины отклонения сохраняются в отдельной таблице, в каталог попадают только принятые записи.
+- Unit-тесты и интеграционные тесты с настоящим PostgreSQL, включая проверку полного отката при сбое.
 
-Решение проверено на Node.js `v24.18.0`, npm `11.2.0`, PostgreSQL `17` и Docker Desktop `4.79.0`.
+## Стек и ключевые решения
 
-## Исходные данные
+TypeScript, Node.js, Next.js App Router, React, PostgreSQL 17 и Docker Compose. Для доступа к БД используется `pg`, для валидации — Zod, для CSV — `csv-parse`, для проверок — Vitest и Biome.
 
-Исходные файлы задания уже находятся в `data/raw`:
+- **Ключ дедупликации — `source_id`.** Это ID компании в выгрузке и первичный ключ в БД. Название, сайт и телефон не используются как уникальные ключи: разные компании могут разделять эти значения.
+- **Конфликт не означает обновление.** Если у одного ID различаются данные, JSON-загрузка завершается ошибкой и откатом транзакции. В CSV такая строка получает статус `quarantined`, а остальные корректные записи могут быть приняты. Ошибка записи в БД откатывает весь импорт.
+- **Проблемные данные остаются доступными.** `review_records` хранит промежуточный срез последнего CSV-импорта (staging), включая отклонённые записи (quarantine), исходные значения и причины классификации. Это не история всех загрузок.
+- **База доступна только серверному коду.** Каталог читает данные через Server Component и параметризованный SQL: пользовательский ввод передаётся отдельно от текста запроса, а строка подключения не отправляется в браузер. B-tree индексы поддерживают сортировку и фильтр города, GIN trigram индекс — поиск по части названия.
 
-```text
-data/raw/page_001.json
-...
-data/raw/page_020.json
-data/raw/review.csv
-```
-
-Каталог `data/raw` добавлен в репозиторий, чтобы импорт и проверки воспроизводились сразу после клонирования. Исходный архив и любые дополнительные файлы в `data/` остаются игнорируемыми. SHA-256 исследованного архива: `754078681E565D0EB54E22B1B9832485DB3E340EE66BEA4DF645C6D12AB5F2D8`.
+Подробности и ограничения — в [техническом отчёте](docs/implementation-notes.md).
 
 ## Быстрый запуск
 
-PowerShell из корня репозитория:
+Нужны Node.js `>=20.12.0`, npm `>=10` и Docker с запущенным Linux daemon. Исходные JSON-страницы и CSV уже включены в `data/raw`.
+
+Для нового клона и чистого Docker volume, в PowerShell:
 
 ```powershell
+git clone https://github.com/brodev3/company-data-explorer.git
+cd company-data-explorer
 npm ci
 Copy-Item .env.example .env
 docker compose up -d --wait
-npm run db:migrate:review
-npm run db:check
-npm run inspect:pages -- --input .\data\raw
-npm run import:pages -- --input .\data\raw
-npm run inspect:review -- --input .\data\raw\review.csv
-npm run import:review -- --input .\data\raw\review.csv
+npm run import:pages -- --input ./data/raw
+npm run import:review -- --input ./data/raw/review.csv
 npm run dev
 ```
 
-Откройте `http://localhost:3000/companies`. Если `.env` уже существует, не перезаписывайте его, но добавьте локальный `TEST_DATABASE_URL` по образцу из `.env.example`; Bash-эквивалент команды копирования — `cp .env.example .env`.
+Откройте [http://localhost:3000/companies](http://localhost:3000/companies).
 
-`schema.sql` автоматически применяется при создании чистого Docker volume. Команда `db:migrate:review` повторяемая и нужна, чтобы существующая локальная база получила новую схему staging-импорта; legacy-строки после миграции остаются quarantined до свежего запуска `import:review`. JSON необходимо импортировать раньше CSV, поскольку review-loader сверяет входящие данные с каноническими компаниями.
+В Bash замените только `Copy-Item .env.example .env` на `cp .env.example .env`; остальные команды и пути подходят обеим оболочкам. Уже существующий `.env` не перезаписывайте. При изменении настроек PostgreSQL согласуйте `POSTGRES_*`, `DATABASE_URL` и `TEST_DATABASE_URL` по образцу [.env.example](.env.example); значения примера предназначены только для локальной разработки.
 
-## Задача 1: JSON → PostgreSQL
+**Порядок загрузки: JSON → CSV.** CSV-импорт сверяется с уже загруженными компаниями. На чистом volume Compose автоматически применяет полную [schema.sql](schema.sql).
 
-Команда предварительной проверки читает все `page_*.json`, проверяет последовательность страниц и показывает статистику без записи в БД:
+### Если volume уже существует
 
-```powershell
-npm run inspect:pages -- --input .\data\raw
-```
+При повторном запуске Compose не применяет схему заново. До импорта приведите существующую базу к текущей схеме:
 
-На предоставленной выгрузке обнаружено 1000 строк, 994 уникальных `source_id` и 6 точных дублей. Первый импорт сразу после создания схемы даёт:
-
-```json
-{
-  "filesRead": 20,
-  "rowsRead": 1000,
-  "uniqueRecords": 994,
-  "inputExactDuplicates": 6,
-  "inserted": 994,
-  "existingIdentical": 0,
-  "conflicts": 0,
-  "committed": true
-}
-```
-
-Повторный запуск возвращает `inserted: 0`, `existingIdentical: 994`. Если существующий `source_id` имеет другой payload, импорт завершается ошибкой и откатывает всю транзакцию.
-
-`source_id` используется как первичный ключ. Сайт, телефон и нечёткое совпадение названия не применяются как автоматические ключи дедупликации, поскольку разные компании могут разделять эти значения.
-
-### Аналитические запросы
-
-PowerShell:
+1. Если `review_records` имеет старую схему с `parse_status`, сначала выполните `npm run db:migrate:review`. Старые записи сохранятся в quarantine до нового CSV-импорта.
+2. Примените `schema.sql`, чтобы создать отсутствующие таблицы и индексы каталога:
 
 ```powershell
-Get-Content -Raw .\queries.sql | docker compose exec -T db psql -v ON_ERROR_STOP=1 -U company_app -d company_data -f -
+docker compose exec -T db psql -v ON_ERROR_STOP=1 -U company_app -d company_data -f /docker-entrypoint-initdb.d/001-schema.sql
 ```
 
-Bash:
-
-```bash
-docker compose exec -T db psql -v ON_ERROR_STOP=1 -U company_app -d company_data -f - < queries.sql
-```
-
-В [`queries.sql`](queries.sql) находятся:
-
-1. топ-5 категорий по числу компаний;
-2. средний рейтинг по городам среди компаний с 10 и более отзывами;
-3. доля компаний с сайтом по категориям.
-
-## Задача 2: `/companies`
-
-Маршрут `/companies` реализован как динамический Server Component Next.js App Router с сегментным error boundary. Данные читаются серверным модулем через параметризованный SQL; `DATABASE_URL` не попадает в клиентский bundle. Поиск по названию, точный фильтр по городу и номер страницы сохраняются в query string. Каталог выводит по 50 строк со стабильной пагинацией; data-access слой ограничивает программный `pageSize` значением 100. Внешняя ссылка отображается только для абсолютного HTTP/HTTPS URL без credentials, а ошибка загрузки показывается без исходного текста исключения.
-
-### Как проверял
-
-Запустил PostgreSQL в Docker, выполнил оба импорта и открыл `/companies` на базе из 1169 компаний, после чего сверил выдачу с SQL-счётчиками. В интерфейсе проверил поиск `Аврора`, город `Москва`, их совместное применение, сброс, пустой результат `ZZZ-no-match` и переходы «Назад»/«Далее» с сохранением query-параметров. Отдельно проверил буквальный поиск `%`, нормализацию некорректного `page`, отсутствующие сайт, телефон и рейтинг, а также доступные имена таблицы и внешних ссылок. В процессе обнаружил, что общий `try/catch` маскировал сбой БД, а лишние кавычки дублировались в screen-reader имени ссылки; оба дефекта исправил и перепроверил. Для проверки восстановления запустил маршрут с недоступной БД, убедился, что fallback не раскрывает строку подключения, восстановил подключение и нажал «Повторить» — страница загрузилась с прежними фильтрами и номером страницы.
-
-Скриншоты сделаны после полного импорта задач 1 и 3:
-
-- [первая страница каталога без фильтров](docs/screenshots/companies-all.png);
-- [поиск `Аврора` без фильтра города](docs/screenshots/companies-filtered.png);
-- [совместный фильтр по названию и Москве](docs/screenshots/companies-filtered-moscow.png);
-- [пустой результат](docs/screenshots/companies-empty.png);
-- [вторая страница и элементы пагинации](docs/screenshots/companies-pagination.png).
-
-## Задача 3: `review.csv`
-
-Предварительная проверка CSV не изменяет БД:
-
-```powershell
-npm run inspect:review -- --input .\data\raw\review.csv
-```
-
-Импорт:
-
-```powershell
-npm run import:review -- --input .\data\raw\review.csv
-```
-
-Весь файл сначала классифицируется, затем одной транзакцией заменяется staging-срез и продвигаются только `accepted`-строки. Возможные статусы: `accepted`, `duplicate`, `quarantined`, `blank`; исходная CSV-строка, issues и warnings сохраняются в `public.review_records`.
-
-Первый запуск на предоставленном файле:
-
-```json
-{
-  "rowsRead": 207,
-  "acceptedRows": 175,
-  "duplicateRows": 9,
-  "quarantinedRows": 21,
-  "blankRows": 2,
-  "companiesInserted": 175,
-  "committed": true
-}
-```
-
-Повторный запуск идемпотентен:
-
-```json
-{
-  "rowsRead": 207,
-  "acceptedRows": 0,
-  "duplicateRows": 184,
-  "quarantinedRows": 21,
-  "blankRows": 2,
-  "companiesInserted": 0,
-  "committed": true
-}
-```
-
-Staging хранит результат последнего запуска: 175 ранее принятых компаний при повторе становятся `database_exact`. После полного workflow в `companies` находится 1169 строк — 994 из JSON и 175 из CSV; quarantined-строки и диапазон `c_900xxx` туда не попадают. Все найденные проблемы и способ их обнаружения перечислены в [`ANOMALIES.md`](ANOMALIES.md).
+Команда использует пользователя и БД из `.env.example`; при своих значениях замените `-U` и `-d`. Если `review_records` ещё нет, шаг с миграцией пропустите: таблицу создаст схема. Если схема уже актуальна, повторное применение допустимо. Детали обновления — в [техническом отчёте](docs/implementation-notes.md#обновление-существующей-базы).
 
 ## Проверки
+
+Из корня репозитория:
 
 ```powershell
 npm run format:check
@@ -175,78 +72,38 @@ npm run lint
 npm run typecheck
 npm test
 npm run test:integration
-npm run test:all
-npm run db:check-conflict
 npm run build
 ```
 
-- `npm test` запускает 51 unit-тест в 7 файлах;
-- `npm run test:integration` запускает 13 сценариев в 2 файлах на отдельной временной PostgreSQL БД;
-- `npm run test:all` последовательно запускает оба набора — всего 64 теста;
-- `db:check` проверяет соединение, `pg_trgm`, обязательные таблицы, ограничения и индексы;
-- `db:check-conflict` пытается вставить синтетические данные внутри транзакции, вызывает конфликт и доказывает, что probe отсутствует, исходная строка не изменилась, а количество компаний сохранилось;
-- production build собирает динамический маршрут `/companies`.
+`npm test` запускает unit-тесты без БД; `npm run test:integration` — сценарии с PostgreSQL. Оба набора можно запустить последовательно через `npm run test:all`.
 
-Integration suite требует `TEST_DATABASE_URL`, разрешает только loopback PostgreSQL, создаёт БД со сгенерированным префиксом `cde_test_` и удаляет только её. Пользователь БД должен иметь право `CREATE DATABASE`; это предусмотрено локальным Docker Compose, но обычно недоступно в Supabase.
+Тесты проверяют валидацию и дедупликацию, повторный CSV-импорт, конфликты без перезаписи компаний, реальный rollback JSON/CSV после частичной записи, поиск с буквальными `%` и `_`, совместный фильтр и устойчивую пагинацию. Отдельно проверяются некорректные входные параметры и безопасные внешние ссылки. Ручные проверки интерфейса и найденные исправления описаны в разделе [«Как проверял»](docs/implementation-notes.md#как-проверял).
 
-## Структура
+**Условия интеграционных тестов:** запущенный PostgreSQL, локальный `TEST_DATABASE_URL` в `.env`, доступ к служебной БД `postgres`, права `CREATE DATABASE` и установки `pg_trgm`. Разрешены только loopback-адреса (`localhost`, `127.0.0.1`, `::1`). Тесты создают и удаляют отдельные временные БД `cde_test_*`, не используя рабочую БД каталога. Локальный Compose подходит; удалённый Supabase этим тестовым helper не поддерживается.
 
-```text
-schema.sql
-queries.sql
-ANOMALIES.md
-data/
-  raw/
-    page_001.json ... page_020.json
-    review.csv
-docs/
-  screenshots/
-migrations/
-  002-review-import-pipeline.sql
-scripts/
-  apply-review-migration.ts
-  check-conflict.ts
-  check-db.ts
-  import-pages.ts
-  import-review.ts
-  inspect-pages.ts
-  inspect-review.ts
-src/
-  app/
-    companies/
-      error.tsx
-      external-url.ts
-      page.tsx
-      search-params.ts
-    globals.css
-  db/client.ts
-  db/companies.ts
-  import/pages/
-  import/review/parse.ts
-  import/review/classify.ts
-  import/review/load.ts
-tests/
-  companies-error.test.ts
-  companies-search-params.test.ts
-  external-url.test.ts
-  *.test.ts
-  integration/
-    companies.integration.test.ts
-    imports.integration.test.ts
-```
+## Необязательная диагностика
 
-## Безопасность и очистка
-
-- локальный `.env`, исходный архив, дополнительные данные и build-артефакты игнорируются Git; `data/raw` намеренно опубликован для воспроизводимости, а из файлов окружения в репозиторий входит только `.env.example`;
-- JSON валидируется до записи в `companies`; строки `review.csv` сохраняются в staging/quarantine, а в каноническую таблицу продвигаются только `accepted`-записи;
-- SQL с пользовательскими данными параметризован;
-- потенциально опасные внешние URL не превращаются в ссылки;
-- исходные сообщения серверных ошибок не отображаются в fallback UI; database credentials не попадают в client bundle.
-
-Остановить контейнер без удаления данных:
+Эти команды не нужны для обычного запуска. `inspect:*` проверяют файлы без записи в БД; `db:check` проверяет соединение и наличие обязательных объектов схемы.
 
 ```powershell
-docker compose down
+npm run inspect:pages -- --input ./data/raw
+npm run inspect:review -- --input ./data/raw/review.csv
+npm run db:check
+npm run db:check-conflict
 ```
 
-`docker compose down -v` удаляет локальный volume PostgreSQL и используется только для осознанного полного сброса.
+`db:check-conflict` выполняется после импорта JSON: делает пробную запись, вызывает конфликт и проверяет откат транзакции без изменения исходных компаний.
+
+## Другие состояния интерфейса
+
+- [Поиск «Аврора»](docs/screenshots/companies-filtered.png)
+- [Поиск с фильтром по Москве](docs/screenshots/companies-filtered-moscow.png)
+- [Пустой результат](docs/screenshots/companies-empty.png)
+- [Вторая страница и пагинация](docs/screenshots/companies-pagination.png)
+
+## Документация
+
+- [Технический отчёт](docs/implementation-notes.md) — разбор трёх задач, результаты импортов, устройство каталога, ручные проверки и ограничения.
+- [ANOMALIES.md](ANOMALIES.md) — странности CSV, конкретные строки и способ обнаружения.
+- [queries.sql](queries.sql) — топ-5 категорий, средний рейтинг по городам при 10+ отзывах и доля компаний с сайтом; [как выполнить запросы](docs/implementation-notes.md#аналитические-запросы).
+- [schema.sql](schema.sql) — таблицы, ограничения и индексы PostgreSQL.
